@@ -4,12 +4,6 @@
  * This service implements the core business logic for managing todos.
  * It acts as an intermediary between the data model and the database,
  * handling all CRUD operations and search functionality.
- * 
- * WHY A SERVICE LAYER?
- * - Separates business logic from database operations
- * - Provides a clean API for the application to work with
- * - Makes it easier to change the database implementation later
- * - Encapsulates complex operations into simple method calls
  */
 import { Todo, createTodo, CreateTodoSchema, UpdateTodoSchema } from '../models/Todo.js';
 import { z } from 'zod';
@@ -38,24 +32,15 @@ class TodoService {
     // Use the factory function to create a Todo with proper defaults
     const todo = createTodo(data);
     
-    // Get the database instance
-    const db = databaseService.getDb();
-    
-    // Prepare the SQL statement for inserting a new todo
-    const stmt = db.prepare(`
-      INSERT INTO todos (id, title, description, completedAt, createdAt, updatedAt)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `);
-    
-    // Execute the statement with the todo's data
-    stmt.run(
-      todo.id,
-      todo.title,
-      todo.description,
-      todo.completedAt,
-      todo.createdAt,
-      todo.updatedAt
-    );
+    // Insert the todo into the database
+    databaseService.insertTodo({
+      id: todo.id,
+      title: todo.title,
+      description: todo.description,
+      completedAt: todo.completedAt,
+      createdAt: todo.createdAt,
+      updatedAt: todo.updatedAt
+    });
     
     // Return the created todo
     return todo;
@@ -66,23 +51,19 @@ class TodoService {
    * 
    * This method:
    * 1. Queries the database for a todo with the given ID
-   * 2. Converts the database row to a Todo object if found
+   * 2. Converts the database record to a Todo object if found
    * 
    * @param id The UUID of the todo to retrieve
    * @returns The Todo if found, undefined otherwise
    */
   getTodo(id: string): Todo | undefined {
-    const db = databaseService.getDb();
-    
-    // Use parameterized query to prevent SQL injection
-    const stmt = db.prepare('SELECT * FROM todos WHERE id = ?');
-    const row = stmt.get(id) as any;
+    const record = databaseService.getTodo(id);
     
     // Return undefined if no todo was found
-    if (!row) return undefined;
+    if (!record) return undefined;
     
-    // Convert the database row to a Todo object
-    return this.rowToTodo(row);
+    // Convert the database record to a Todo object
+    return this.recordToTodo(record);
   }
 
   /**
@@ -93,12 +74,10 @@ class TodoService {
    * @returns Array of all Todos
    */
   getAllTodos(): Todo[] {
-    const db = databaseService.getDb();
-    const stmt = db.prepare('SELECT * FROM todos');
-    const rows = stmt.all() as any[];
+    const records = databaseService.getAllTodos();
     
-    // Convert each database row to a Todo object
-    return rows.map(row => this.rowToTodo(row));
+    // Convert each database record to a Todo object
+    return records.map(record => this.recordToTodo(record));
   }
 
   /**
@@ -110,12 +89,12 @@ class TodoService {
    * @returns Array of active Todos
    */
   getActiveTodos(): Todo[] {
-    const db = databaseService.getDb();
-    const stmt = db.prepare('SELECT * FROM todos WHERE completedAt IS NULL');
-    const rows = stmt.all() as any[];
+    const records = databaseService.getAllTodos();
     
-    // Convert each database row to a Todo object
-    return rows.map(row => this.rowToTodo(row));
+    // Filter only active todos and convert to Todo objects
+    return records
+      .filter(record => record.completedAt === null)
+      .map(record => this.recordToTodo(record));
   }
 
   /**
@@ -137,20 +116,17 @@ class TodoService {
     // Create a timestamp for the update
     const updatedAt = new Date().toISOString();
     
-    const db = databaseService.getDb();
-    const stmt = db.prepare(`
-      UPDATE todos
-      SET title = ?, description = ?, updatedAt = ?
-      WHERE id = ?
-    `);
+    // Update the record with new values or keep existing ones if not provided
+    const updatedRecord = {
+      id: todo.id,
+      title: data.title || todo.title,
+      description: data.description || todo.description,
+      completedAt: todo.completedAt,
+      createdAt: todo.createdAt,
+      updatedAt: updatedAt
+    };
     
-    // Update with new values or keep existing ones if not provided
-    stmt.run(
-      data.title || todo.title,
-      data.description || todo.description,
-      updatedAt,
-      todo.id
-    );
+    databaseService.updateTodo(updatedRecord);
     
     // Return the updated todo
     return this.getTodo(todo.id);
@@ -175,15 +151,17 @@ class TodoService {
     // Create a timestamp for the completion and update
     const now = new Date().toISOString();
     
-    const db = databaseService.getDb();
-    const stmt = db.prepare(`
-      UPDATE todos
-      SET completedAt = ?, updatedAt = ?
-      WHERE id = ?
-    `);
+    // Update the record with completed timestamp
+    const updatedRecord = {
+      id: todo.id,
+      title: todo.title,
+      description: todo.description,
+      completedAt: now,
+      createdAt: todo.createdAt,
+      updatedAt: now
+    };
     
-    // Set the completedAt timestamp
-    stmt.run(now, now, id);
+    databaseService.updateTodo(updatedRecord);
     
     // Return the updated todo
     return this.getTodo(id);
@@ -198,12 +176,7 @@ class TodoService {
    * @returns true if deleted, false if not found or not deleted
    */
   deleteTodo(id: string): boolean {
-    const db = databaseService.getDb();
-    const stmt = db.prepare('DELETE FROM todos WHERE id = ?');
-    const result = stmt.run(id);
-    
-    // Check if any rows were affected
-    return result.changes > 0;
+    return databaseService.deleteTodo(id);
   }
 
   /**
@@ -216,16 +189,13 @@ class TodoService {
    * @returns Array of matching Todos
    */
   searchByTitle(title: string): Todo[] {
-    // Add wildcards to the search term for partial matching
-    const searchTerm = `%${title}%`;
+    const records = databaseService.getAllTodos();
+    const searchTerm = title.toLowerCase();
     
-    const db = databaseService.getDb();
-    
-    // COLLATE NOCASE makes the search case-insensitive
-    const stmt = db.prepare('SELECT * FROM todos WHERE title LIKE ? COLLATE NOCASE');
-    const rows = stmt.all(searchTerm) as any[];
-    
-    return rows.map(row => this.rowToTodo(row));
+    // Filter todos that contain the search term (case-insensitive)
+    return records
+      .filter(record => record.title.toLowerCase().includes(searchTerm))
+      .map(record => this.recordToTodo(record));
   }
 
   /**
@@ -238,14 +208,12 @@ class TodoService {
    * @returns Array of matching Todos
    */
   searchByDate(dateStr: string): Todo[] {
-    // Add wildcard to match the time portion of ISO string
-    const datePattern = `${dateStr}%`;
+    const records = databaseService.getAllTodos();
     
-    const db = databaseService.getDb();
-    const stmt = db.prepare('SELECT * FROM todos WHERE createdAt LIKE ?');
-    const rows = stmt.all(datePattern) as any[];
-    
-    return rows.map(row => this.rowToTodo(row));
+    // Filter todos created on the specified date
+    return records
+      .filter(record => record.createdAt.startsWith(dateStr))
+      .map(record => this.recordToTodo(record));
   }
 
   /**
@@ -274,7 +242,7 @@ class TodoService {
   }
   
   /**
-   * Helper to convert a database row to a Todo object
+   * Helper to convert a database record to a Todo object
    * 
    * This private method handles the conversion between the database
    * representation and the application model.
@@ -284,21 +252,21 @@ class TodoService {
    * - Creates a single place to update if the model changes
    * - Isolates database-specific knowledge from the rest of the code
    * 
-   * @param row The database row data
+   * @param record The database record data
    * @returns A properly formatted Todo object
    */
-  private rowToTodo(row: any): Todo {
+  private recordToTodo(record: any): Todo {
     return {
-      id: row.id,
-      title: row.title,
-      description: row.description,
-      completedAt: row.completedAt,
-      completed: row.completedAt !== null, // Computed from completedAt
-      createdAt: row.createdAt,
-      updatedAt: row.updatedAt
+      id: record.id,
+      title: record.title,
+      description: record.description,
+      completedAt: record.completedAt,
+      completed: record.completedAt !== null, // Computed from completedAt
+      createdAt: record.createdAt,
+      updatedAt: record.updatedAt
     };
   }
 }
 
 // Create a singleton instance for use throughout the application
-export const todoService = new TodoService(); 
+export const todoService = new TodoService();

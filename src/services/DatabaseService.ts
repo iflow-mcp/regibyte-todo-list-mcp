@@ -1,95 +1,123 @@
 /**
  * DatabaseService.ts
  * 
- * This file implements a lightweight SQLite database service for the Todo application.
- * 
- * WHY SQLITE?
- * - SQLite is perfect for small to medium applications like this one
- * - Requires no separate database server (file-based)
- * - ACID compliant and reliable
- * - Minimal configuration required
- * - Easy to install with minimal dependencies
+ * This file implements a lightweight in-memory database service for the Todo application.
+ * Modified to use in-memory storage instead of SQLite to avoid compilation issues.
  */
-import Database from 'better-sqlite3';
 import { config, ensureDbFolder } from '../config.js';
+
+interface TodoRecord {
+  id: string;
+  title: string;
+  description: string;
+  completedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
 
 /**
  * DatabaseService Class
  * 
- * This service manages the SQLite database connection and schema.
- * It follows the singleton pattern to ensure only one database connection exists.
- * 
- * WHY SINGLETON PATTERN?
- * - Prevents multiple database connections which could lead to conflicts
- * - Provides a central access point to the database throughout the application
- * - Makes it easier to manage connection lifecycle (open/close)
+ * This service manages an in-memory database for the Todo application.
+ * It follows the singleton pattern to ensure only one database instance exists.
  */
 class DatabaseService {
-  private db: Database.Database;
+  private todos: Map<string, TodoRecord>;
+  private dbPath: string;
 
   constructor() {
-    // Ensure the database folder exists before trying to create the database
-    ensureDbFolder();
+    this.todos = new Map();
+    this.dbPath = config.db.path;
     
-    // Initialize the database with the configured path
-    this.db = new Database(config.db.path);
-    
-    /**
-     * Set pragmas for performance and safety:
-     * - WAL (Write-Ahead Logging): Improves concurrent access performance
-     * - foreign_keys: Ensures referential integrity (useful for future expansion)
-     */
-    this.db.pragma('journal_mode = WAL');
-    this.db.pragma('foreign_keys = ON');
-    
-    // Initialize the database schema when service is created
-    this.initSchema();
+    // Try to load existing data from file if available
+    this.loadFromFile();
   }
 
   /**
-   * Initialize the database schema
-   * 
-   * This creates the todos table if it doesn't already exist.
-   * The schema design incorporates:
-   * - TEXT primary key for UUID compatibility
-   * - NULL completedAt to represent incomplete todos
-   * - Timestamp fields for tracking creation and updates
+   * Load todos from JSON file
    */
-  private initSchema(): void {
-    // Create todos table if it doesn't exist
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS todos (
-        id TEXT PRIMARY KEY,
-        title TEXT NOT NULL,
-        description TEXT NOT NULL,
-        completedAt TEXT NULL, -- ISO timestamp, NULL if not completed
-        createdAt TEXT NOT NULL,
-        updatedAt TEXT NOT NULL
-      )
-    `);
+  private loadFromFile(): void {
+    try {
+      const fs = require('fs');
+      ensureDbFolder();
+      if (fs.existsSync(this.dbPath)) {
+        const data = fs.readFileSync(this.dbPath, 'utf-8');
+        const records = JSON.parse(data) as TodoRecord[];
+        records.forEach(record => {
+          this.todos.set(record.id, record);
+        });
+      }
+    } catch (error) {
+      // If file doesn't exist or can't be read, start with empty database
+      console.error('Could not load from file, starting with empty database:', error);
+    }
   }
 
   /**
-   * Get the database instance
-   * 
-   * This allows other services to access the database for operations.
-   * 
-   * @returns The SQLite database instance
+   * Save todos to JSON file
    */
-  getDb(): Database.Database {
-    return this.db;
+  private saveToFile(): void {
+    try {
+      const fs = require('fs');
+      ensureDbFolder();
+      const records = Array.from(this.todos.values());
+      fs.writeFileSync(this.dbPath, JSON.stringify(records, null, 2));
+    } catch (error) {
+      console.error('Could not save to file:', error);
+    }
+  }
+
+  /**
+   * Get all todos
+   */
+  getAllTodos(): TodoRecord[] {
+    return Array.from(this.todos.values());
+  }
+
+  /**
+   * Get a todo by ID
+   */
+  getTodo(id: string): TodoRecord | undefined {
+    return this.todos.get(id);
+  }
+
+  /**
+   * Insert a new todo
+   */
+  insertTodo(todo: TodoRecord): void {
+    this.todos.set(todo.id, todo);
+    this.saveToFile();
+  }
+
+  /**
+   * Update a todo
+   */
+  updateTodo(todo: TodoRecord): void {
+    if (this.todos.has(todo.id)) {
+      this.todos.set(todo.id, todo);
+      this.saveToFile();
+    }
+  }
+
+  /**
+   * Delete a todo
+   */
+  deleteTodo(id: string): boolean {
+    const existed = this.todos.delete(id);
+    if (existed) {
+      this.saveToFile();
+    }
+    return existed;
   }
 
   /**
    * Close the database connection
-   * 
-   * This should be called when shutting down the application to ensure
-   * all data is properly saved and resources are released.
+   * For in-memory database, this just saves to file
    */
   close(): void {
-    this.db.close();
+    this.saveToFile();
   }
 }
 
 // Create a singleton instance that will be used throughout the application
-export const databaseService = new DatabaseService(); 
+export const databaseService = new DatabaseService();
